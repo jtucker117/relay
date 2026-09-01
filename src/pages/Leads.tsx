@@ -4,7 +4,7 @@ import Screen from '../components/Screen'
 import Icon from '../components/Icon'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../auth/AuthProvider'
-import type { Lead, LeadStatus } from '../lib/types'
+import type { Lead, LeadSource, LeadStatus } from '../lib/types'
 import { US_STATES } from '../lib/catalog'
 
 // Shared outreach board — ports the standalone SiteStac lead tool into Relay.
@@ -22,6 +22,14 @@ const STATUS: { id: LeadStatus; label: string; color: string }[] = [
   { id: 'unfit', label: 'Unfit', color: '#9A9AA0' },
 ]
 const statusMeta = (id: LeadStatus) => STATUS.find((s) => s.id === id) ?? STATUS[0]
+
+const SOURCE: { id: LeadSource; label: string }[] = [
+  { id: 'places', label: 'Places' },
+  { id: 'manual', label: 'Manual' },
+  { id: 'live', label: 'Live' },
+  { id: 'grokbot', label: 'GrokBot' },
+]
+const sourceLabel = (id: LeadSource) => SOURCE.find((s) => s.id === id)?.label ?? id
 // Where the map sits before it has pins to fit: the Magnolia / Woodlands service area.
 const HOME_VIEW = { center: { lat: 30.19, lng: -95.62 }, zoom: 11 }
 const todayISO = () => new Date().toISOString().slice(0, 10)
@@ -67,6 +75,8 @@ export default function Leads() {
   // Board-side state filter. Separate from `searchState` — that fences what live search
   // fetches, this narrows what you're looking at, including leads saved before the fence.
   const [stateFilter, setStateFilter] = useState<string>('all')
+  // Source filter so Grok Bot imports (and Places / Manual / Live) can be isolated.
+  const [sourceFilter, setSourceFilter] = useState<LeadSource | 'all'>('all')
   const [sort, setSort] = useState<SortKey>('prospect')
   const [open, setOpen] = useState<Lead | null>(null)
   const [showAdd, setShowAdd] = useState(false)
@@ -123,11 +133,12 @@ export default function Leads() {
   const matchCat = useCallback((l: Lead) => cat === 'all' || l.category === cat, [cat])
   const matchStatus = useCallback((l: Lead) => status === 'all' || l.status === status, [status])
   const matchState = useCallback((l: Lead) => stateFilter === 'all' || l.state === stateFilter, [stateFilter])
+  const matchSource = useCallback((l: Lead) => sourceFilter === 'all' || l.source === sourceFilter, [sourceFilter])
 
   const filtered = useMemo(
-    () => base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchCat(l) && matchStatus(l))
+    () => base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchCat(l) && matchStatus(l) && matchSource(l))
       .sort(SORTS[sort].cmp),
-    [base, matchText, matchState, matchArea, matchCat, matchStatus, sort],
+    [base, matchText, matchState, matchArea, matchCat, matchStatus, matchSource, sort],
   )
 
   // Facet counts: every filter counted against the others, never against the raw board.
@@ -137,24 +148,33 @@ export default function Leads() {
     return c
   }
   const states = useMemo(() => {
-    const c = tally(base.filter((l) => matchText(l) && matchArea(l) && matchCat(l) && matchStatus(l)), (l) => l.state)
+    const c = tally(base.filter((l) => matchText(l) && matchArea(l) && matchCat(l) && matchStatus(l) && matchSource(l)), (l) => l.state)
     return [...c.entries()].map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-  }, [base, matchText, matchArea, matchCat, matchStatus])
+  }, [base, matchText, matchArea, matchCat, matchStatus, matchSource])
   const areas = useMemo(() => {
-    const c = tally(base.filter((l) => matchText(l) && matchState(l) && matchCat(l) && matchStatus(l)), (l) => l.area)
+    const c = tally(base.filter((l) => matchText(l) && matchState(l) && matchCat(l) && matchStatus(l) && matchSource(l)), (l) => l.area)
     return [...c.entries()].map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-  }, [base, matchText, matchState, matchCat, matchStatus])
+  }, [base, matchText, matchState, matchCat, matchStatus, matchSource])
   const cats = useMemo(() => {
-    const c = tally(base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchStatus(l)), (l) => l.category)
+    const c = tally(base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchStatus(l) && matchSource(l)), (l) => l.category)
     return [...c.entries()].map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-  }, [base, matchText, matchState, matchArea, matchStatus])
+  }, [base, matchText, matchState, matchArea, matchStatus, matchSource])
   const statusPool = useMemo(
-    () => base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchCat(l)),
-    [base, matchText, matchState, matchArea, matchCat],
+    () => base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchCat(l) && matchSource(l)),
+    [base, matchText, matchState, matchArea, matchCat, matchSource],
   )
+  const sourcePool = useMemo(
+    () => base.filter((l) => matchText(l) && matchState(l) && matchArea(l) && matchCat(l) && matchStatus(l)),
+    [base, matchText, matchState, matchArea, matchCat, matchStatus],
+  )
+  const sourceCounts = useMemo(() => {
+    const c: Record<string, number> = {}
+    for (const l of sourcePool) c[l.source] = (c[l.source] ?? 0) + 1
+    return c
+  }, [sourcePool])
   const counts = useMemo(() => {
     const c: Record<string, number> = {}
     for (const l of statusPool) c[l.status] = (c[l.status] ?? 0) + 1
@@ -433,11 +453,21 @@ export default function Leads() {
       </div>
 
       {/* Status */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
         <Chip active={status === 'all'} onClick={() => setStatus('all')}>All ({statusPool.length})</Chip>
         {STATUS.map((s) => (
           <Chip key={s.id} active={status === s.id && !liveResultIds} onClick={() => { setStatus(s.id); clearLive() }} dot={s.color}>
             {s.label}{counts[s.id] ? ` ${counts[s.id]}` : ''}
+          </Chip>
+        ))}
+      </div>
+
+      {/* Source — Places / Manual / Live / GrokBot */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
+        <Chip active={sourceFilter === 'all'} onClick={() => setSourceFilter('all')}>All sources ({sourcePool.length})</Chip>
+        {SOURCE.map((s) => (
+          <Chip key={s.id} active={sourceFilter === s.id} onClick={() => setSourceFilter(s.id)}>
+            {s.label}{sourceCounts[s.id] ? ` ${sourceCounts[s.id]}` : ''}
           </Chip>
         ))}
       </div>
@@ -501,6 +531,7 @@ export default function Leads() {
                   {l.category && <div style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 3 }}>{l.category}</div>}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
                     {l.area && <span style={metaChip}>{l.area}</span>}
+                    <span style={metaChip}>{sourceLabel(l.source)}</span>
                     {l.rating != null && <span style={{ fontSize: 12.5, color: 'var(--ink-soft)' }} className="num">★ {l.rating} · {l.reviews ?? 0}</span>}
                     <VerdictBadge lead={l} />
                     {l.deal_id && <span style={pipelineBadge}>In pipeline</span>}
@@ -669,7 +700,7 @@ function OutreachDrawer({ lead, onClose, onPatch, onRemove, onConvert, convertin
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
           {lead.rating != null && <span style={factChip} className="num">★ {lead.rating} · {lead.reviews ?? 0} reviews</span>}
           <span style={factChip}>{lead.web_status}</span>
-          <span style={factChip}>{lead.source}</span>
+          <span style={factChip}>{sourceLabel(lead.source)}</span>
         </div>
 
         <dl style={{ margin: '18px 0 0', display: 'grid', gap: 10 }}>
