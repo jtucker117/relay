@@ -6,7 +6,7 @@ export type PackageId = 'one' | 'three' | 'multi'
 
 // Outreach lead pool (shared team prospecting board — see supabase/004_leads.sql).
 export type LeadStatus = 'new' | 'contacted' | 'followup' | 'interested' | 'won' | 'lost' | 'unfit'
-export type LeadSource = 'places' | 'manual' | 'live'
+export type LeadSource = 'places' | 'manual' | 'live' | 'grokbot'
 
 // none = no website at all (best prospect) … modern = has a current site (not a prospect).
 export type SiteVerdict = 'none' | 'social' | 'builder' | 'stale' | 'modern'
